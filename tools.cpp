@@ -1,6 +1,8 @@
 #include "tools.h"
 
 #include <chrono>
+#include <cctype>
+
 using std::cout;
 using std::endl;
 using std::vector;
