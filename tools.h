@@ -9,6 +9,7 @@
 #include <set>
 #include <unordered_set>
 #include <chrono>
+#include <cctype>
 #include <thread>
 #include <mutex>
 #include <atomic> //for multi-threading
