@@ -20,7 +20,7 @@ using std::unordered_set;
 //using std::set;
 
 //function takes as input the reads and the index and deconvolves the barcodes the thread should deconvolve
-void thread_deconvolve(short minCommonKmers, unordered_map <string, long int> &tagIDs, const vector <vector<long long int>> &readClouds, std::vector <Read> &reads, const vector<vector<vector<long int>>> &kmers, int thread_id, int num_thread, int dropout, string folderOut, bool metagenomic){
+void thread_deconvolve(short minCommonKmers, unordered_map <string, long int> &tagIDs, const vector <vector<long long int>> &readClouds, std::vector <Read> &reads, const vector<vector<vector<long int>>> &kmers, int thread_id, int num_thread, int dropout, string folderOut, bool metagenomic, bool verbose){
 
     int count = 0;
     for (auto p : tagIDs){
@@ -31,7 +31,7 @@ void thread_deconvolve(short minCommonKmers, unordered_map <string, long int> &t
             build_graph(minCommonKmers, p.first, p.second, readClouds, reads, kmers, clusters, folderOut, metagenomic);
             //cout << "Deconvolved " << p.second << endl;
 
-            if (count % 1000 == 0) cout << "thread " << thread_id << " deconvolved " << count << " tags over " << readClouds.size() << " in total" << endl;
+            if (count % 1000 == 0 && verbose) cout << "thread " << thread_id << " deconvolved " << count << " tags over " << readClouds.size() << " in total" << endl;
             count ++;
          }
 
