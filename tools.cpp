@@ -51,39 +51,73 @@ std::string get_tag(std::string &s, char format){
 	return tag;
 }
 
-// a function returning false if a read has no barcode or if it is too short to be deconvolved
-bool to_deconvolve(vector<string> &buffer, char format, int min_length ,string &tag){
+// Check if a barcode has haplotagging, tellseq/10x or stlfr styled invalid characters
+static bool has_invalid_barcode(const std::string& barcode)
+{
+    // TELL-Seq/10X ambiguous bases and haplotagging missing segments.
+    if (barcode.find_first_of("Nn") != std::string::npos ||
+        barcode.find("A00") != std::string::npos ||
+        barcode.find("B00") != std::string::npos ||
+        barcode.find("C00") != std::string::npos ||
+        barcode.find("D00") != std::string::npos) {
+        return true;
+    }
 
-    if (buffer.size() < 2){
+    // stLFR uses three numeric fields, optionally followed by a suffix.
+    const auto first = barcode.find('_');
+    if (first == std::string::npos) {
         return false;
+    }
+    const auto second = barcode.find('_', first + 1);
+    if (second == std::string::npos) {
+        return false;
+    }
+
+    const auto suffix = barcode.find('-');
+    const auto end = suffix == std::string::npos ? barcode.size() : suffix;
+    if (second >= end ||
+        barcode.find('_', second + 1) < end ||
+        barcode.find_first_not_of("0123456789_") < end) {
+        return false;
+    }
+
+    return (first == 1 && barcode[0] == '0') ||
+           (second - first == 2 && barcode[first + 1] == '0') ||
+           (end - second == 2 && barcode[second + 1] == '0');
+}
+
+// a function returning false if a read has no barcode, invalid barcode, VX:i:0 tag,
+// or if it is too short to be deconvolved
+bool to_deconvolve(vector<string>& buffer, char format, int min_length, string& tag)
+{
+    if (buffer.size() < 2) {
+        return false;
+    }
+
+    const auto& header = buffer[0];
+    constexpr auto vx_length = sizeof("VX:i:0") - 1;
+
+    for (auto pos = header.find("VX:i:0"); pos != string::npos;
+         pos = header.find("VX:i:0", pos + vx_length)) {
+        const auto end = pos + vx_length;
+        if (pos > 0 && std::isspace(static_cast<unsigned char>(header[pos - 1])) &&
+            (end == header.size() ||
+             std::isspace(static_cast<unsigned char>(header[end])))) {
+            return false;
+        }
     }
 
     tag = get_tag(buffer[0], format);
-    if (tag==""){
+    const auto tag_end = tag.find_first_of(" \t\r\n\v\f");
+    if (tag_end != string::npos) {
+        tag.resize(tag_end);
+    }
+
+    if (tag.empty() || has_invalid_barcode(tag)) {
         return false;
     }
-    else if (buffer[1].size() < min_length){
-        return false;
-    }
-    return true;
-}
 
-std::string get_true_tag(std::string &s){
-
-	string tag;
-	int t = 0;
-	for (int i = 3; i<s.size();i++){
-		if (s.substr(i-3,4) == "TBX:"){
-			t = true;
-		}
-		else if (s[i] == ' ' or s[i] == '\\'){
-			t = false;
-		}
-		else if (t){
-			tag += s[i];
-		}
-	}
-	return tag;
+    return buffer[1].size() >= min_length;
 }
 
 void export_as_SIF(std::vector<std::vector<int>> adj, std::string file){
