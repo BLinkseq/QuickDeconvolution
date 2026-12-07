@@ -32,31 +32,33 @@ std::vector<std::vector<long int>>& Read::get_minis(){
     return minis;
 }
 
-void Read::get_minis_seq(int k, std::vector<Sequence> &res, int thread_id){
-
-    for (int pos : minis_seq[thread_id]){
-        res.push_back(sequence.subseq(pos, k));
-    }
-    minis_seq[thread_id] = {}; //now that they are returned as sequences, you don't need to keep them at indices
-
-    Sequence rev = sequence.reverse_complement();
-    for (int pos : minis_seq_rev[thread_id]){
-        res.push_back(rev.subseq(pos, k));
-    }
-    minis_seq_rev[thread_id] = {};
-
-    //do not forget the paired end if applicable
-    if (sequence_paired.size() > 0){
-        for (int pos : minis_paired_seq[thread_id]){
-            res.push_back(sequence_paired.subseq(pos, k));
+void Read::get_minis_seq(int k, std::vector<Sequence>& res, int thread_id)
+{
+    const auto append_and_release = [&](Sequence& bases, vector<int>& positions) {
+        for (int pos : positions) {
+            res.push_back(bases.subseq(pos, k));
         }
-        minis_paired_seq[thread_id] = {}; //now that they are returned as sequences, you don't need to keep them at indices
+        // Each worker owns these position buffers. Free their capacity
+        // once the positions have been materialized as k-mers.
+        vector<int>().swap(positions);
+    };
 
-        Sequence revp = sequence_paired.reverse_complement();
-        for (int pos : minis_paired_seq_rev[thread_id]){
-            res.push_back(revp.subseq(pos, k));
+    append_and_release(sequence, minis_seq[thread_id]);
+
+    auto& reverse_positions = minis_seq_rev[thread_id];
+    if (!reverse_positions.empty()) {
+        auto reverse = sequence.reverse_complement();
+        append_and_release(reverse, reverse_positions);
+    }
+
+    if (sequence_paired.size() > 0) {
+        append_and_release(sequence_paired, minis_paired_seq[thread_id]);
+
+        auto& paired_reverse_positions = minis_paired_seq_rev[thread_id];
+        if (!paired_reverse_positions.empty()) {
+            auto reverse = sequence_paired.reverse_complement();
+            append_and_release(reverse, paired_reverse_positions);
         }
-        minis_seq_rev[thread_id] = {};
     }
 }
 
@@ -65,8 +67,14 @@ std::vector<std::vector<int>> Read::get_pos_minis(){
     return minis_seq;
 }
 
-void Read::reset_minis_seq_thread (int thread){
-    minis_seq[thread] = {};
+void Read::release_indexing_storage()
+{
+    sequence = Sequence{};
+    sequence_paired = Sequence{};
+    vector<vector<int>>().swap(minis_seq);
+    vector<vector<int>>().swap(minis_seq_rev);
+    vector<vector<int>>().swap(minis_paired_seq);
+    vector<vector<int>>().swap(minis_paired_seq_rev);
 }
 
 void Read::compute_minimisers(int k, int h, int w){

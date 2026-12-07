@@ -1,5 +1,7 @@
 #include "measure_speed.h"
 
+#include <functional>
+
 using std::cout;
 using std::endl;
 using std::vector;
@@ -17,7 +19,7 @@ float measure_graph_building_time(int k, int h, int w, int num_threads, int drop
     double timeGraph = 0;
     auto t0 = high_resolution_clock::now();
 
-    vector<vector<vector<long int>>> kmers (num_threads); //different index for each thread. kemrs[t][i] contains a list of barcodes containing the kmer indexed i on thread t
+    vector<vector<vector<BarcodeId>>> kmers (num_threads); //different index for each thread. kemrs[t][i] contains a list of barcodes containing the kmer indexed i on thread t
     vector <vector<long long int>> readClouds;
     vector <Read> allreads;
 
@@ -54,10 +56,11 @@ float measure_graph_building_time(int k, int h, int w, int num_threads, int drop
 
     for (int i = 1 ; i < num_threads ; i++){
 
-        threadsIdx.push_back(thread(index_kmers,k, ref(kmers[i]), ref(allreads), i, num_threads, verbose));
+        threadsIdx.emplace_back(index_kmers, k, ref(kmers[i]), ref(allreads), i,
+                                std::cref(readClouds), verbose);
 
     }
-    index_kmers(k, kmers[0], allreads, 0, num_threads, verbose);
+    index_kmers(k, kmers[0], allreads, 0, readClouds, verbose);
 
 
         //now join all the threads
@@ -66,35 +69,27 @@ float measure_graph_building_time(int k, int h, int w, int num_threads, int drop
         it->join();
     }
 
+    // The shared sequences and position buffers are no longer needed.
+    // Graph workers use the indexed minimizer IDs, and output rereads the input.
+    for (auto& read : allreads) {
+        read.release_indexing_storage();
+    }
+
     auto t1_5 = high_resolution_clock::now();
 
     if(verbose){
         cout << "In total, indexing reads took me " << duration_cast<seconds>(t1_5-t0).count() << "s, among which " << duration_cast<seconds>(t0_5-t0).count() << "s for parsing, " << duration_cast<seconds>(t1-t0_5).count() << "s for finding minimizers and " << duration_cast<seconds>(t1_5-t1).count() << "s for putting all that in an index"  << endl;
     }
 
-    //for now kmers[t][i] may contain replicate (i.e. the same barcode contains several times the same kmer), get rid of them to iterate faster. Also, remove the kmers that are present much more than expected, they will create false positive links
-
+    // The index already contains unique barcode IDs. Filter each shard in place.
     vector<thread> threadsConvert;
-    vector<vector<vector<long int>>> kmersV(kmers.size());
-
-    for (int t = 1 ; t < num_threads ; t++){
-
-        kmersV[t] = vector<vector<long int>> (kmers[t].size());
-        threadsConvert.push_back(thread(convert_kmers,ref(kmersV[t]), ref(kmers[t]), metagenomic, verbose));
-
+    for (int t = 1; t < num_threads; ++t) {
+        threadsConvert.emplace_back(convert_kmers, ref(kmers[t]), metagenomic, verbose);
     }
-    kmersV[0] = vector<vector<long int>> (kmers[0].size());
-    convert_kmers(kmersV[0], kmers[0], metagenomic, verbose);
-
-        //now join all the threads
-    for (vector<thread>::iterator it = threadsConvert.begin() ; it != threadsConvert.end() ; ++it)
-    {
-        it->join();
+    convert_kmers(kmers[0], metagenomic, verbose);
+    for (auto& worker : threadsConvert) {
+        worker.join();
     }
-
-
-    vector<vector<vector<long int>>>().swap(kmers); //this frees up the memory taken by kmers, since we'll only be using kmersV from now on
-
 
     auto t10 = high_resolution_clock::now();
 
@@ -102,10 +97,10 @@ float measure_graph_building_time(int k, int h, int w, int num_threads, int drop
 
     for (int i = 1 ; i < num_threads ; i++){
 
-        threads.push_back(thread(thread_deconvolve, 3, ref(tagIDs), ref(readClouds), ref(allreads), ref(kmersV), i, num_threads, dropout, folderOut, metagenomic, verbose));
+        threads.push_back(thread(thread_deconvolve, 3, ref(tagIDs), ref(readClouds), ref(allreads), ref(kmers), i, num_threads, dropout, folderOut, metagenomic, verbose));
 
     }
-    thread_deconvolve(3, ref(tagIDs), ref(readClouds), ref(allreads), ref(kmersV), 0, num_threads, dropout, folderOut, metagenomic, verbose);
+    thread_deconvolve(3, ref(tagIDs), ref(readClouds), ref(allreads), ref(kmers), 0, num_threads, dropout, folderOut, metagenomic, verbose);
 
     //now join all the threads
     for (vector<thread>::iterator it = threads.begin() ; it != threads.end() ; ++it)

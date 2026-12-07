@@ -1,11 +1,14 @@
 #ifndef READ_H
 #define READ_H
 
+#include <cstdint>
 #include <vector>
 #include <thread>
 #include <mutex>
 
 #include "tools.h"
+
+using BarcodeId = std::uint32_t;
 
 class Read
 {
@@ -13,7 +16,7 @@ class Read
 public:
     Read(int num_threads);
 
-    unsigned int barcode;
+    BarcodeId barcode;
     short barcode_extension; //here a number to deconvolve the reads
     Sequence sequence;
     Sequence sequence_paired; //if the read is paired, here is the other end
@@ -25,7 +28,8 @@ public:
 
     void compute_minimisers(int k, int h, int w);
 
-    void reset_minis_seq_thread (int thread); //a function to clear get_minis_seq when not needed anymore, to free memory
+    // Call after all indexing workers have joined. Retains minimizer IDs for clustering.
+    void release_indexing_storage();
 
 private :
 

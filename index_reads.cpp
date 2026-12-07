@@ -1,6 +1,7 @@
 #include "index_reads.h"
 
 #include <chrono>
+#include <limits>
 
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
@@ -15,7 +16,6 @@ using std::string;
 using std::ofstream;
 using std::ifstream;
 using std::array;
-using std::set;
 using robin_hood::unordered_map;
 using namespace std::chrono;
 
@@ -65,7 +65,12 @@ void parse_reads(
         const auto existing_tag = tagIDs.find(tag);
         long int tag_id;
         if (existing_tag == tagIDs.end()) {
-            tag_id = static_cast<long int>(readClouds.size());
+            const auto next_id = readClouds.size();
+            if (next_id > std::numeric_limits<BarcodeId>::max() ||
+                next_id > std::numeric_limits<long int>::max()) {
+                throw std::overflow_error("Too many distinct barcodes for the k-mer index");
+            }
+            tag_id = static_cast<long int>(next_id);
             tagIDs[tag] = tag_id;
             readClouds.push_back({sequence_id});
         } else {
@@ -75,7 +80,7 @@ void parse_reads(
 
         Read read(num_threads);
         read.sequence = buffer[1];
-        read.barcode = tag_id;
+        read.barcode = static_cast<BarcodeId>(tag_id);
         allreads.push_back(read);
 
         previous_key = key;
@@ -131,132 +136,107 @@ void compute_minimizers(int k, int h, int w, std::vector <Read> &allreads, int t
     }
 }
 
-//this function partially fills the index (kmers) with one thread
-void index_kmers(int k, vector<vector<long int>> &kmers, vector <Read> &allreads, int thread_id, int num_threads, bool verbose){ //kmers is a vector of vector (and not vec of vec of vec) becuse we're focusing on 1 thread
+// Build one index shard. All workers visit the same clouds, but each
+// worker processes only the minimizers assigned to its shard.
+void index_kmers(int k, vector<vector<BarcodeId>>& kmers, vector<Read>& allreads,
+                 int thread_id, const vector<vector<long long int>>& readClouds,
+                 bool verbose)
+{
+    const auto started = high_resolution_clock::now();
+    const auto progress_interval = allreads.size() / 100 + 1;
+    std::size_t indexed_reads = 0;
+    nanoseconds lookup_time{0};
 
-    std::mutex mutex;
+    unordered_map<Sequence, long int, Sequence::HashFunction> index;
+    vector<Sequence> minis;
 
-    double total_read_time = 0;
-    double expansion_kmers_time = 0;
-    long long int count = 0;
-    auto t0 = high_resolution_clock::now();
+    // Cloud positions are barcode IDs, so every posting list is built in
+    // ascending barcode order. A duplicate can only match its last entry.
+    for (const auto& cloud : readClouds) {
+        for (const auto read_id : cloud) {
+            Read& read = allreads[read_id];
+            minis.clear();
+            read.get_minis_seq(k, minis, thread_id);
 
-    int dividedsize = allreads.size()/num_threads;
-    int asize = allreads.size();
-
-    //maps all minimizing kmers to their index in kmers
-    unordered_map<Sequence,long long int, Sequence::HashFunction> index;
-
-    for (long int rr = 0 ; rr < asize ; rr++){
-
-            int r = (rr + dividedsize*thread_id)%asize; //that is a line to encourage each thread to work on separate reads
-
-            //here we split the work among all thread: this thread just takes care of a few minimizing kmers
-
-            vector<Sequence> minis;
-            Read &re = allreads[r]; //we will handle a reference to allreads[r] to avoid accessing allreads too much
-
-            re.get_minis_seq(k, minis, thread_id); //this function only returns the kmers appropriate for this thread, they can all be appended
-
-    //        if (thread_id == 0 && r == 95353){
-    //            cout << "read 95353 (" << re.sequence.str() << "):";
-    //            for (Sequence mini : minis) cout << mini.str() << ",";
-    //            cout << endl;
-    //        }
-    //        if (thread_id == 1 && r == 95379){
-    //            cout << "read 95352 (" << re.sequence.str() << "):";
-    //            for (Sequence mini : minis) cout << mini.str() << ",";
-    //            cout << endl;
-    //        }
-
-            for (Sequence mini : minis){
-
-
-                auto tt0 = high_resolution_clock::now();
-                //either the kmer has already been seen elsewhere or not
-                if (index.find(mini) != index.end()){ //if it's not the first time this kmer is seen
-                    auto ttt0 = high_resolution_clock::now();
-                    long int place = index[mini];
-                    re.new_mini(place, thread_id);
-
-                    kmers[place].push_back(re.barcode); //each kmer contains the set of all barcodes containing this kmer
-
-                    auto ttt1 = high_resolution_clock::now();
-                    expansion_kmers_time += duration_cast<nanoseconds>(ttt1 - ttt0).count();
-
+            for (const auto& mini : minis) {
+                const auto lookup_start = verbose ? high_resolution_clock::now()
+                                                  : high_resolution_clock::time_point{};
+                const auto found = index.find(mini);
+                if (found == index.end()) {
+                    const auto slot = static_cast<long int>(kmers.size());
+                    index[mini] = slot;
+                    kmers.push_back({read.barcode});
+                    read.new_mini(slot, thread_id);
+                } else {
+                    const auto slot = found->second;
+                    // Every occurrence still contributes its read-level reference.
+                    read.new_mini(slot, thread_id);
+                    auto& barcodes = kmers[slot];
+                    if (barcodes.back() != read.barcode) {
+                        barcodes.push_back(read.barcode);
+                    }
                 }
-                else {
-
-                    auto ttt0 = high_resolution_clock::now();
-                    mutex.lock();
-                    index[mini] = kmers.size();
-                    re.new_mini(kmers.size(), thread_id);
-                    mutex.unlock();
-
-                    kmers.push_back({re.barcode});
-                    auto ttt1 = high_resolution_clock::now();
-                    expansion_kmers_time += duration_cast<nanoseconds>(ttt1 - ttt0).count();
+                if (verbose) {
+                    lookup_time += duration_cast<nanoseconds>(
+                        high_resolution_clock::now() - lookup_start);
                 }
-
-
-                auto tt1 = high_resolution_clock::now();
-                total_read_time += duration_cast<nanoseconds>(tt1 - tt0).count();
-
             }
-            re.reset_minis_seq_thread(thread_id);
 
-
-            count ++;
-            if (count % (int(asize/100)+1) == 0 && verbose){
-                cout << "Thread " << thread_id << " indexed " << double(count)/double(allreads.size())*100 << "% of its sequences" << endl;
+            ++indexed_reads;
+            if (verbose && indexed_reads % progress_interval == 0) {
+                cout << "Thread " << thread_id << " indexed "
+                     << 100.0 * indexed_reads / allreads.size() << "% of its sequences\n";
             }
+        }
     }
 
-    auto t1 = high_resolution_clock::now();
-
-    float totk = 0;
-    for (auto k : kmers){
-        totk += std::set<long int>( k.begin(), k.end() ).size();
-    }
-    if(verbose){
-        cout << "On average, each kmers is contained in " << totk/kmers.size() << " barcodes" << endl;
-        cout << "In thread " << thread_id << " of index_reads, handling the memory of kmers took me reads " << total_read_time/1000000000 << "s out of " << duration_cast<microseconds>(t1 - t0).count()/1000000 << "s in total" <<  endl;
+    if (verbose) {
+        double total_barcodes = 0;
+        for (const auto& barcodes : kmers) {
+            total_barcodes += barcodes.size();
+        }
+        const auto average = kmers.empty() ? 0.0 : total_barcodes / kmers.size();
+        cout << "Average barcodes per indexed k-mer: " << average << '\n';
+        cout << "Thread " << thread_id << " spent "
+             << duration<double>(lookup_time).count() << "s updating its index out of "
+             << duration<double>(high_resolution_clock::now() - started).count()
+             << "s total\n";
     }
 }
 
-//function eliminating all kmers that are abnormally often represented (more than twice the average). Also eliminate extra copies of barcodes present multiple times in one kmer
-void convert_kmers(vector<vector<long int>>& res, vector<vector<long int>>& input, bool metagenomic, bool verbose){
-
-    // a count to keep track of, on average, how many entries there are per kmers
-    float coverage = 0;
-    int count = 0;
-
-    for (int l = 0 , ls = input.size() ; l < ls ; l++){
-
-        set <long int> uniquek (input[l].begin(), input[l].end());
-        res[l] = vector <long int> (uniquek.begin(), uniquek.end());
-
-        int s = uniquek.size();
-        if (s > 5){
-            count++;
-            coverage += uniquek.size();
-        }
+// Filter frequent k-mers in place. Reads hold slot numbers, so clear
+// discarded posting lists while retaining their slots.
+void convert_kmers(vector<vector<BarcodeId>>& kmers, bool metagenomic, bool verbose)
+{
+    if (metagenomic) {
+        return;
     }
 
-    //now empty all the kmers that are anormally large (or else they will create false positives)
-    if (!metagenomic){ //run this step only on non-metagenomic samples (on metagenomic samples it is to be expected that coverage may vary)
-        float averageCoverage = coverage/count;
-        int totrash = 0;
-        for (int l = 0 , ls = res.size() ; l < ls ; l++){
-
-            if (res[l].size() > 2*averageCoverage){
-                res[l] = {};
-                totrash ++;
-            }
-
+    // Estimate the per-shard cutoff from k-mers with more than five barcodes.
+    // Sum the integer counts before converting to float so slot order does
+    // not affect rounding when accumulating counts for large datasets.
+    unsigned long long coverage = 0;
+    std::size_t count = 0;
+    for (const auto& barcodes : kmers) {
+        if (barcodes.size() > 5) {
+            coverage += barcodes.size();
+            ++count;
         }
-        if(verbose){
-            cout << "Eliminating for the classification all kmers present more than twice the average, i.e. " << 2*averageCoverage <<" times. Thread trashed " << totrash << " kmers out of " << count << " in total." << endl;
+    }
+    if (count == 0) {
+        return;
+    }
+
+    const float cutoff = 2.0f * (static_cast<float>(coverage) / count);
+    std::size_t discarded = 0;
+    for (auto& barcodes : kmers) {
+        if (barcodes.size() > cutoff) {
+            vector<BarcodeId>().swap(barcodes);
+            ++discarded;
         }
+    }
+    if (verbose) {
+        cout << "Discarded " << discarded << " of " << kmers.size()
+             << " k-mers with more than " << cutoff << " barcodes\n";
     }
 }

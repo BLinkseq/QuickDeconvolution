@@ -20,7 +20,7 @@ using std::unordered_set;
 //using std::set;
 
 //function takes as input the reads and the index and deconvolves the barcodes the thread should deconvolve
-void thread_deconvolve(short minCommonKmers, unordered_map <string, long int> &tagIDs, const vector <vector<long long int>> &readClouds, std::vector <Read> &reads, const vector<vector<vector<long int>>> &kmers, int thread_id, int num_thread, int dropout, string folderOut, bool metagenomic, bool verbose){
+void thread_deconvolve(short minCommonKmers, unordered_map <string, long int> &tagIDs, const vector <vector<long long int>> &readClouds, std::vector <Read> &reads, const vector<vector<vector<BarcodeId>>> &kmers, int thread_id, int num_thread, int dropout, string folderOut, bool metagenomic, bool verbose){
 
     int count = 0;
     for (auto p : tagIDs){
@@ -40,7 +40,7 @@ void thread_deconvolve(short minCommonKmers, unordered_map <string, long int> &t
 
 //the function takes as an input the list of all reads having the same tag, build the adjMatrix with the index and then cluters the graph: globally, it deconvolves one tag
 
-void build_graph(short minCommonKmers, string tag, long int tagCloud, const vector <vector<long long int>> &readClouds, std::vector <Read> &reads, const vector<vector<vector<long int>>> &kmers, vector<int> &clusters, string folderOut, bool metagenomic){
+void build_graph(short minCommonKmers, string tag, long int tagCloud, const vector <vector<long long int>> &readClouds, std::vector <Read> &reads, const vector<vector<vector<BarcodeId>>> &kmers, vector<int> &clusters, string folderOut, bool metagenomic){
 
         auto t0 = high_resolution_clock::now();
 
@@ -86,7 +86,7 @@ void build_graph(short minCommonKmers, string tag, long int tagCloud, const vect
 }
 
 //functions builds adjMatrix of one barcode, using the index
-void build_adj_matrix(short minCommonKmers, long int tagCloud, const vector <vector<long long int>> &readClouds, std::vector <Read> &reads, const vector<vector<vector<long int>>> &kmers, vector<vector<int>> &adjMatrix, unordered_map<long int, unordered_set<int>>& matching_tags, bool metagenomic){
+void build_adj_matrix(short minCommonKmers, long int tagCloud, const vector <vector<long long int>> &readClouds, std::vector <Read> &reads, const vector<vector<vector<BarcodeId>>> &kmers, vector<vector<int>> &adjMatrix, unordered_map<long int, unordered_set<int>>& matching_tags, bool metagenomic){
 
     auto t0 = high_resolution_clock::now();
 
