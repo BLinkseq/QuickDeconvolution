@@ -12,14 +12,17 @@
 #include <list>
 #include <set>
 
-void parse_reads(std::string fileReads, std::vector<std::vector<long long int>> &readClouds, std::vector <Read> &allreads, robin_hood::unordered_map <std::string, long int> &tagIDs, int min_length, int num_threads, bool verbose); //function to compile all reads before dispatching the work among the several threads
+void parse_reads(std::string fileReads, std::vector<std::vector<long long int>> &readClouds, std::vector <Read> &allreads, robin_hood::unordered_map <std::string, long int> &tagIDs, int min_length, bool verbose); //function to compile all reads before dispatching the work among the several threads
 
-void compute_minimizers(int k, int h, int w, std::vector <Read> &allreads, int thread_id, int num_threads, bool verbose);
+using KmerLookup = robin_hood::unordered_map<Sequence, long int, Sequence::HashFunction>;
 
-void index_kmers(int k, std::vector<std::vector<BarcodeId>>& kmers,
-                 std::vector<Read>& allreads, int thread_id,
-                 const std::vector<std::vector<long long int>>& readClouds,
-                 bool verbose);
+void compute_batch_minimizers(int k, int h, int w, std::vector<Read>& allreads,
+                              const std::vector<long long int>& batch, int worker_id,
+                              int num_workers);
+
+void index_kmers_batch(int k, std::vector<std::vector<BarcodeId>>& kmers,
+                       KmerLookup& lookup, std::vector<Read>& allreads, int shard_id,
+                       const std::vector<long long int>& batch);
 
 void convert_kmers(std::vector<std::vector<BarcodeId>>& kmers, bool metagenomic, bool verbose);
 #endif //INDEX_READS_INCLUDED

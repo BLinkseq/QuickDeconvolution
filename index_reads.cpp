@@ -30,7 +30,6 @@ void parse_reads(
     std::vector<Read>& allreads,
     robin_hood::unordered_map<std::string, long int>& tagIDs,
     int min_length,
-    int num_threads,
     bool verbose)
 {
     const auto started = std::chrono::steady_clock::now();
@@ -78,7 +77,7 @@ void parse_reads(
             readClouds[tag_id].push_back(sequence_id);
         }
 
-        Read read(num_threads);
+        Read read;
         read.sequence = buffer[1];
         read.barcode = static_cast<BarcodeId>(tag_id);
         allreads.push_back(read);
@@ -106,36 +105,18 @@ void parse_reads(
     }
 }
 
-//function computing minimisers of some reads(one thread)
-void compute_minimizers(int k, int h, int w, std::vector <Read> &allreads, int thread_id, int num_threads, bool verbose){
-
-    auto t0 = high_resolution_clock::now();
-
-    for (int r = thread_id ; r < allreads.size() ; r+=num_threads){
-        Read &re = allreads[r];
-        re.compute_minimisers(k, h, w);
-
-    //    if (r == 2989710){
-    //        cout << "computed minimizers of " << re.sequence.str() <<" (barcode " << re.barcode << ") : " << endl;
-    //        for (auto minit : re.get_pos_minis()){
-    //            for (long int n : minit){
-    //                cout << " - " << re.sequence.subseq(n,k).str() << " (pos minis : " << n << ")" << endl;
-    //            }
-    //        }
-    //    }
-
-        if ((r-thread_id)%(100000*num_threads) == 0 && verbose){
-            cout << "Thread " << thread_id << " computed " << double(r)/double(allreads.size())*100 << "% of its minimizers" << endl;
-        }
-    }
-
-    auto t1 = high_resolution_clock::now();
-
-    if(verbose){
-        cout << "Thread " << thread_id << " computed its minimizers in " << duration_cast<seconds>(t1-t0).count()<< "s" << endl;
+void compute_batch_minimizers(int k, int h, int w, vector<Read>& allreads,
+                              const vector<long long int>& batch, int worker_id,
+                              int num_workers)
+{
+    // Each read belongs to one compute worker, which can initialize every shard.
+    for (std::size_t i = worker_id; i < batch.size(); i += num_workers) {
+        allreads[batch[i]].compute_minimisers(k, h, w, num_workers);
     }
 }
 
+// Original whole-dataset index_kmers(), retained for reference.
+/*
 // Build one index shard. All workers visit the same clouds, but each
 // worker processes only the minimizers assigned to its shard.
 void index_kmers(int k, vector<vector<BarcodeId>>& kmers, vector<Read>& allreads,
@@ -201,6 +182,39 @@ void index_kmers(int k, vector<vector<BarcodeId>>& kmers, vector<Read>& allreads
              << duration<double>(lookup_time).count() << "s updating its index out of "
              << duration<double>(high_resolution_clock::now() - started).count()
              << "s total\n";
+    }
+}
+
+*/
+
+void index_kmers_batch(int k, vector<vector<BarcodeId>>& kmers, KmerLookup& lookup,
+                       vector<Read>& allreads, int shard_id,
+                       const vector<long long int>& batch)
+{
+    vector<Sequence> minis;
+    for (const auto read_id : batch) {
+        Read& read = allreads[read_id];
+        minis.clear();
+        read.get_minis_seq(k, minis, shard_id);
+
+        for (const auto& mini : minis) {
+            const auto found = lookup.find(mini);
+            if (found == lookup.end()) {
+                const auto slot = static_cast<long int>(kmers.size());
+                lookup[mini] = slot;
+                kmers.push_back({read.barcode});
+                read.new_mini(slot, shard_id);
+            } else {
+                const auto slot = found->second;
+                // Keep each read's minimizer reference, even for an existing barcode.
+                read.new_mini(slot, shard_id);
+                auto& barcodes = kmers[slot];
+                // Barcode order spans batches, so checking the last ID is enough.
+                if (barcodes.back() != read.barcode) {
+                    barcodes.push_back(read.barcode);
+                }
+            }
+        }
     }
 }
 

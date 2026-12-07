@@ -14,10 +14,8 @@ class Read
 {
 
 public:
-    Read(int num_threads);
-
-    BarcodeId barcode;
-    short barcode_extension; //here a number to deconvolve the reads
+    BarcodeId barcode = 0;
+    short barcode_extension = 0; //here a number to deconvolve the reads
     Sequence sequence;
     Sequence sequence_paired; //if the read is paired, here is the other end
 
@@ -26,9 +24,10 @@ public:
     void get_minis_seq(int k, std::vector<Sequence> &res, int thread_id);
     std::vector<std::vector<int>> get_pos_minis();
 
-    void compute_minimisers(int k, int h, int w);
+    // Allocate shard buffers only when this read enters the indexing batch.
+    void compute_minimisers(int k, int h, int w, int num_shards);
 
-    // Call after all indexing workers have joined. Retains minimizer IDs for clustering.
+    // Call after all indexing workers for this batch have joined. Retains minimizer IDs for clustering.
     void release_indexing_storage();
 
 private :

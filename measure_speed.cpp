@@ -27,58 +27,76 @@ float measure_graph_building_time(int k, int h, int w, int num_threads, int drop
 
     //first parse all the reads from the file
     int min_length = w+k; //then minimum length of a read to have it deconvolved
-    parse_reads(readsFile, readClouds, allreads, tagIDs, min_length, num_threads, verbose);
+    parse_reads(readsFile, readClouds, allreads, tagIDs, min_length, verbose);
 
 
-    //then compute all the minimizers (parallely)
-
-    auto t0_5 = high_resolution_clock::now();
-    vector<thread> threadsMini;
-
-    for (int i = 1 ; i < num_threads ; i++){
-
-        threadsMini.push_back(thread(compute_minimizers, k, h, w, ref(allreads), i, num_threads, verbose));
-
-    }
-    compute_minimizers(k,h,w, ref(allreads), 0, num_threads, verbose); //also use the main thread, no reason to wait
-
-        //now join all the threads
-    for (vector<thread>::iterator it = threadsMini.begin() ; it != threadsMini.end() ; ++it)
+    const auto parsing_finished = high_resolution_clock::now();
+    auto minimizer_time = high_resolution_clock::duration::zero();
+    auto indexing_time = high_resolution_clock::duration::zero();
     {
-        it->join();
-    }
+        // Bound temporary minimizer storage by read entries (single reads or pairs).
+        constexpr std::size_t reads_per_batch = 4096;
+        vector<long long int> batch;
+        batch.reserve(reads_per_batch);
+        vector<thread> workers;
+        workers.reserve(num_threads - 1);
+        // One lookup per shard survives all batches. Existing slots stay stable.
+        vector<KmerLookup> lookups(num_threads);
 
-    auto t1 = high_resolution_clock::now();
+        const auto process_batch = [&]() {
+            const auto started = high_resolution_clock::now();
+            for (int i = 1; i < num_threads; ++i) {
+                workers.emplace_back(compute_batch_minimizers, k, h, w, ref(allreads),
+                                     std::cref(batch), i, num_threads);
+            }
+            compute_batch_minimizers(k, h, w, allreads, batch, 0, num_threads);
+            for (auto& worker : workers) {
+                worker.join();
+            }
+            workers.clear();
+            const auto minimizers_ready = high_resolution_clock::now();
+            minimizer_time += minimizers_ready - started;
 
-    //finish by building the index (kmers) (parallely)
+            // After the join, each worker may read the batch and update its own shard.
+            for (int i = 1; i < num_threads; ++i) {
+                workers.emplace_back(index_kmers_batch, k, ref(kmers[i]), ref(lookups[i]),
+                                     ref(allreads), i, std::cref(batch));
+            }
+            index_kmers_batch(k, kmers[0], lookups[0], allreads, 0, batch);
+            for (auto& worker : workers) {
+                worker.join();
+            }
+            workers.clear();
 
-    vector<thread> threadsIdx;
+            // Every shard has consumed these sequences. Clustering uses only the IDs.
+            for (const auto read_id : batch) {
+                allreads[read_id].release_indexing_storage();
+            }
+            indexing_time += high_resolution_clock::now() - minimizers_ready;
+            batch.clear();
+        };
 
-    for (int i = 1 ; i < num_threads ; i++){
+        // Allow a cloud to span batches without interleaving another cloud.
+        for (const auto& cloud : readClouds) {
+            for (const auto read_id : cloud) {
+                batch.push_back(read_id);
+                if (batch.size() == reads_per_batch) {
+                    process_batch();
+                }
+            }
+        }
+        if (!batch.empty()) {
+            process_batch();
+        }
+    } // Release the lookup tables before filtering or allocating graphs.
 
-        threadsIdx.emplace_back(index_kmers, k, ref(kmers[i]), ref(allreads), i,
-                                std::cref(readClouds), verbose);
-
-    }
-    index_kmers(k, kmers[0], allreads, 0, readClouds, verbose);
-
-
-        //now join all the threads
-    for (vector<thread>::iterator it = threadsIdx.begin() ; it != threadsIdx.end() ; ++it)
-    {
-        it->join();
-    }
-
-    // The shared sequences and position buffers are no longer needed.
-    // Graph workers use the indexed minimizer IDs, and output rereads the input.
-    for (auto& read : allreads) {
-        read.release_indexing_storage();
-    }
-
-    auto t1_5 = high_resolution_clock::now();
-
-    if(verbose){
-        cout << "In total, indexing reads took me " << duration_cast<seconds>(t1_5-t0).count() << "s, among which " << duration_cast<seconds>(t0_5-t0).count() << "s for parsing, " << duration_cast<seconds>(t1-t0_5).count() << "s for finding minimizers and " << duration_cast<seconds>(t1_5-t1).count() << "s for putting all that in an index"  << endl;
+    const auto t1_5 = high_resolution_clock::now();
+    if (verbose) {
+        cout << "In total, indexing reads took me "
+             << duration_cast<seconds>(t1_5 - t0).count() << "s, among which "
+             << duration_cast<seconds>(parsing_finished - t0).count() << "s for parsing, "
+             << duration_cast<seconds>(minimizer_time).count() << "s for finding minimizers and "
+             << duration_cast<seconds>(indexing_time).count() << "s for building the index\n";
     }
 
     // The index already contains unique barcode IDs. Filter each shard in place.

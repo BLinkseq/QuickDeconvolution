@@ -2,22 +2,6 @@
 
 using std::vector;
 
-Read::Read(int num_threads)
-{
-    for (int t = 0 ; t < num_threads ; t++){
-        minis.push_back({});
-    }
-    for (int t = 0 ; t < num_threads ; t++){
-        minis_seq.push_back({});
-        minis_paired_seq.push_back({});
-    }
-    for (int t = 0 ; t < num_threads ; t++){
-        minis_seq_rev.push_back({});
-        minis_paired_seq_rev.push_back({});
-    }
-    barcode_extension = 0;
-}
-
 void Read::new_mini(long idx, int thread_id){
 
     // //lock the mutex : only one thread can appen to minis at the same time
@@ -77,14 +61,19 @@ void Read::release_indexing_storage()
     vector<vector<int>>().swap(minis_paired_seq_rev);
 }
 
-void Read::compute_minimisers(int k, int h, int w){
+void Read::compute_minimisers(int k, int h, int w, int num_shards)
+{
+    // The graph will use minis after the position buffers have been released.
+    minis.resize(num_shards);
+    minis_seq.resize(num_shards);
+    minis_seq_rev.resize(num_shards);
+    sequence.minimisers(h, k, w, minis_seq);
+    sequence.reverse_complement().minimisers(h, k, w, minis_seq_rev);
 
-    sequence.minimisers(h,k,w, minis_seq);
-    sequence.reverse_complement().minimisers(h,k,w,minis_seq_rev); //append to minis_seq also the minimisers of the reverse complement
-
-    //do not forget the paired read
-    if (sequence_paired.size() > 0){
+    if (sequence_paired.size() > 0) {
+        minis_paired_seq.resize(num_shards);
+        minis_paired_seq_rev.resize(num_shards);
         sequence_paired.minimisers(h, k, w, minis_paired_seq);
-        sequence_paired.reverse_complement().minimisers(h,k,w, minis_paired_seq_rev);
+        sequence_paired.reverse_complement().minimisers(h, k, w, minis_paired_seq_rev);
     }
 }
