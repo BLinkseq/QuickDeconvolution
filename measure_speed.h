@@ -1,6 +1,7 @@
 #ifndef MEASURE_DEFINED
 #define MEASURE_DEFINED
 
+#include <cstddef>
 #include <vector>
 #include <string>
 #include <chrono>
@@ -11,7 +12,8 @@
 #include "index_reads.h"
 #include "output.h"
 
-float measure_graph_building_time(int k, int h, int w, int num_threads, int dropout, bool metagenomic, std::string readsFile, std::string folderOut, std::string fileOut, bool verbose);
+float measure_graph_building_time(int k, int h, int w, int num_threads, int dropout, bool metagenomic, std::string readsFile, std::string folderOut, std::string fileOut, bool verbose,
+                                std::size_t reads_per_batch);
 
 void systematic_times(int k);
 

@@ -1,5 +1,6 @@
 #include "measure_speed.h"
 
+#include <algorithm>
 #include <functional>
 
 using std::cout;
@@ -14,7 +15,8 @@ using namespace std::chrono;
 
 
 //main function of QD: organizes all steps the deconvolution
-float measure_graph_building_time(int k, int h, int w, int num_threads, int dropout, bool metagenomic, string readsFile, string folderOut, string fileOut, bool verbose){
+float measure_graph_building_time(int k, int h, int w, int num_threads, int dropout, bool metagenomic, string readsFile, string folderOut, string fileOut, bool verbose,
+                                std::size_t reads_per_batch){
 
     double timeGraph = 0;
     auto t0 = high_resolution_clock::now();
@@ -35,9 +37,8 @@ float measure_graph_building_time(int k, int h, int w, int num_threads, int drop
     auto indexing_time = high_resolution_clock::duration::zero();
     {
         // Bound temporary minimizer storage by read entries (single reads or pairs).
-        constexpr std::size_t reads_per_batch = 4096;
         vector<long long int> batch;
-        batch.reserve(reads_per_batch);
+        batch.reserve(std::min(reads_per_batch, allreads.size()));
         vector<thread> workers;
         workers.reserve(num_threads - 1);
         // One lookup per shard survives all batches. Existing slots stay stable.

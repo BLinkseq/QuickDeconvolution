@@ -63,7 +63,7 @@ The program should run in less than a minute and output in test_out.fastq the re
 ```bash
 SYNOPSIS
     ./QuickDeconvolution -i [<input-file>] -o [<output-file>] [-k [<k>]] [-w
-        [<w>]] [-d [<d>]] [-t [<t>]] [-a [<a>]] [-m] [-v]
+        [<w>]] [-d [<d>]] [-t [<t>]] [-a [<a>]] [--batch-size <d>] [-m] [-v]
 
 OPTIONS
     -k, --kmers-length
@@ -78,6 +78,10 @@ OPTIONS
     -t, --threads
         number of threads [default:1]
     
+    -d, --batch-size
+        Maximum read entries per minimizer batch [default:8192].
+        A read pair counts as one entry.
+
     -a, --dropout
         QD does not try to deconvolve clouds smaller than this value [default:0]
     -m, --metagenome
